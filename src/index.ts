@@ -4,6 +4,7 @@ import { registerWorksTools } from "./tools/works.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerPassageTools } from "./tools/passage.js";
 import { registerContextTools } from "./tools/context.js";
+import { initData } from "./data-loader.js";
 
 type Env = {
   CHAUCER_MCP: DurableObjectNamespace;
@@ -16,6 +17,7 @@ export class ChaucerMCP extends McpAgent {
   });
 
   async init() {
+    await initData();
     registerWorksTools(this.server);
     registerSearchTools(this.server);
     registerPassageTools(this.server);
