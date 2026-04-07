@@ -611,6 +611,176 @@ def chunk_short_works(
     return out
 
 
+# --- Boece-specific chunker (detects Book/Prosa/Metrum from running heads) -
+
+
+import re as _re
+
+_BOECE_RH_RE = _re.compile(
+    r"\[?\s*Book\s+([IVX]+)\s*,\s*(Prosa|Metrum)\s+(\d+)", _re.IGNORECASE
+)
+
+# Matches the Latin-incipit section boundaries inside Boece body text,
+# e.g. "CARMINA QUI QUONDAM ... — Metrum 1" or "HEC DUM MECUM TACITUS. — Prosa 1".
+# These boundaries are authoritative (the running header sometimes shows
+# the next section on a page and drifts off by one).
+#
+# PyMuPDF occasionally breaks italic words like "Metrum" or "Prosa" into
+# "M etrum" / "Pr osa" because of how glyph bounding boxes fall, so we
+# allow optional whitespace inside the word.
+_BOECE_SECTION_RE = _re.compile(
+    r"—\s*(M\s*e\s*t\s*r\s*u\s*m|P\s*r\s*o\s*s\s*a)(?:\s+(\d+)\b)?",
+    _re.IGNORECASE,
+)
+
+
+def _boece_page_book(page: "fitz.Page", page_num: int) -> str:
+    """Return the Book Roman numeral from a Boece page's running header."""
+    rows = extract_page_rows(page, page_num)
+    for r in rows:
+        if r.y >= 80:
+            continue
+        m = _BOECE_RH_RE.search(r.text())
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
+def chunk_boece(
+    doc: fitz.Document,
+    anchors: LoadedAnchors,
+    *,
+    target_chars: int = 3500,
+    max_chars: int = 4500,
+    min_chars: int = 200,
+) -> list[Chunk]:
+    """Chunk Boece with Book/Prosa/Metrum hierarchy populated.
+
+    Walks each page of Boece, reads its running header to identify the
+    current Book and Prosa/Metrum, tags every body line with that
+    context, then groups consecutive lines sharing the same
+    (book, section) into chunks capped by target_chars.
+    """
+    if "boece" not in anchors.works:
+        return []
+    body_size = detect_body_font_size(doc)
+    work_start = int(anchors.works["boece"])
+    next_works = sorted(anchors.works.items(), key=lambda kv: kv[1])
+    work_end = work_start + 60
+    for w, p in next_works:
+        if p > work_start:
+            work_end = p - 1
+            break
+
+    # Collect body lines (editorial intro already skipped).
+    openings = _PROSE_WORK_OPENINGS["boece"]
+    raw_body = collect_body(
+        doc,
+        start_page=work_start,
+        end_page=work_end,
+        body_font_size=body_size,
+        opening_tokens=openings,
+    )
+    if not raw_body:
+        return []
+
+    # Walk body lines and detect "— Prosa N" / "— Metrum N" boundaries
+    # in the text itself. These markers are authoritative.
+    #
+    # Book boundaries are counted by marker sequence: a "— Prosa 1"
+    # marker advances the current book (Book II starts with pr1, Book
+    # III with pr1, etc.) — we don't use the running header because it
+    # races ahead on mixed-book pages (e.g. p459 has Book I's m7/pr7 in
+    # the left column and Book II's pr1 in the right, but the running
+    # header only shows "Book II").
+    books_roman = ["I", "II", "III", "IV", "V"]
+    current_book_idx = 0
+    current_kind = "m"   # "m" (Metrum/verse) or "pr" (Prosa/prose)
+    current_num = 1
+
+    out: list[Chunk] = []
+    buf: list[BodyLine] = []
+    chars = 0
+    idx_by_section: dict[tuple[int, str, int], int] = {}
+
+    def current_book() -> str:
+        return books_roman[min(current_book_idx, len(books_roman) - 1)]
+
+    def emit() -> None:
+        nonlocal buf, chars
+        if not buf:
+            return
+        text = " ".join(b.text for b in buf).strip()
+        if len(text) < min_chars:
+            buf = []; chars = 0
+            return
+        key = (current_book_idx, current_kind, current_num)
+        idx = idx_by_section.get(key, 0) + 1
+        idx_by_section[key] = idx
+        label = f"{current_kind}{current_num}"
+        sec_type = (SectionType.VERSE.value if current_kind == "m"
+                    else SectionType.PROSE.value)
+        book = current_book()
+        md = ChunkMetadata(
+            work="boece",
+            work_title="Boece",
+            abbreviation="Bo",
+            book=book,
+            section=label,
+            line_start=0,
+            line_end=0,
+            pdf_page_start=buf[0].pdf_page,
+            pdf_page_end=buf[-1].pdf_page,
+            section_type=sec_type,
+            heading=f"Boece, Book {book} {label}",
+            char_count=len(text),
+        )
+        cid = f"boece.{book.lower()}.{label}.{idx:02d}"
+        out.append(Chunk(id=cid, text=text, metadata=md))
+        buf = []; chars = 0
+
+    for bl in raw_body:
+        # Did this body line mark a new Prosa/Metrum section?
+        m = _BOECE_SECTION_RE.search(bl.text)
+        if m:
+            kind_word = m.group(1).lower().replace(" ", "")  # "m etrum" → "metrum"
+            kind = "pr" if kind_word == "prosa" else "m"
+            num_str = m.group(2)
+            if num_str is None:
+                # The number got stripped (usually PyMuPDF line-marker
+                # column filter in extract.py). We can't trust the
+                # section label, but we also don't want the presence of
+                # this marker to reset anything — skip it.
+                continue
+            num = int(num_str)
+            # "Prosa 1" marks the start of a new book (except the very
+            # first time, which is still inside Book I alongside m1).
+            is_book_start = (
+                kind == "pr" and num == 1 and
+                (current_kind, current_num) != ("m", 1) and
+                not (current_kind == "pr" and current_num == 1 and
+                     current_book_idx == 0 and not out and not buf)
+            )
+            if is_book_start:
+                emit()
+                current_book_idx += 1
+                current_kind = kind
+                current_num = num
+            elif (kind, num) != (current_kind, current_num):
+                emit()
+                current_kind = kind
+                current_num = num
+
+        if buf and chars + len(bl.text) + 1 > max_chars:
+            emit()
+        buf.append(bl)
+        chars += len(bl.text) + 1
+        if chars >= target_chars:
+            emit()
+    emit()
+    return out
+
+
 # --- Prose chunker (Boece, Astrolabe, Melibee, Parson's Tale) ---------------
 
 
@@ -762,7 +932,7 @@ def chunk_prose_works(
         else:
             next_after[w] = p + 60
 
-    for work_id in ("boece", "astrolabe"):
+    for work_id in ("astrolabe",):  # Boece handled by chunk_boece
         if work_id not in anchors.works:
             continue
         wd = work_def.get(work_id)
@@ -1029,6 +1199,8 @@ def chunk_all(
     out.extend(chunk_romaunt(doc, anchors,
         target_lines=target_lines, max_chars=max_chars, min_chars=min_chars))
     out.extend(chunk_prose_works(doc, anchors,
+        target_chars=3500, max_chars=max_chars, min_chars=min_chars))
+    out.extend(chunk_boece(doc, anchors,
         target_chars=3500, max_chars=max_chars, min_chars=min_chars))
     out.extend(chunk_glosses(doc, anchors, max_chars=max_chars, min_chars=min_chars))
     out.extend(chunk_explanatory_notes(doc, max_chars=max_chars, min_chars=min_chars))
