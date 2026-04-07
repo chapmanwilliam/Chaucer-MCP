@@ -1,0 +1,35 @@
+# Chaucer MCP ingestion configuration
+
+source:
+  name: "The Riverside Chaucer"
+  edition: "Third Edition (ed. Larry D. Benson)"
+  path: "../The Riverside Chaucer.pdf"
+
+# Embedding provider (Voyage AI — matches Book MCP pattern)
+embeddings:
+  provider: "voyage"
+  model: "voyage-3-large"
+  dimensions: 1024
+  batch_size: 32
+
+# Cloudflare resources (filled in after creation)
+cloudflare:
+  account_id: "5a62d1cf1c208aa2cabd0de2bd551f20"
+  vectorize_index: "chaucer"
+  kv_namespace_title: "chaucer-chunk-text"
+  # kv_namespace_id is written after `wrangler kv namespace create`
+  kv_namespace_id: "0a345033bf124f3dadc3e1cc50fa8a8d"
+
+# Chunking parameters
+chunking:
+  target_verse_lines: 400      # ~400 lines of verse per chunk (≈1000 tokens)
+  max_chunk_chars: 4500        # hard upper bound (~1100 tokens)
+  min_chunk_chars: 200         # discard below this
+  prose_target_chars: 3500     # for Boece/Astrolabe/Melibee/Parson's Tale
+  gloss_group_lines: 40        # group glosses into ~40-line blocks
+
+# Debug / dry-run output
+output:
+  chunks_jsonl: "../data/chunks.jsonl"
+  landmarks_json: "../data/landmarks.json"
+  dry_run_sample: "../data/dry-run-sample.txt"

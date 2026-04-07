@@ -1,13 +1,28 @@
 node_modules/
 dist/
 .wrangler/
+__pycache__/
+*.pyc
+.venv/
 
-# Generated data files (rebuild with npm run parse && npm run build-index)
+# Generated data files (rebuild with scripts/dry_run.py)
 data/chaucer.json
 data/index.json
+data/chunks.jsonl
+data/embeddings.jsonl
+data/headings.jsonl
+data/headings.jsonl.pre-columns.bak
+data/anchors.json.pre-columns.bak
+data/dry-run-sample.txt
 
-# Source PDF
+# Source + bookmarked PDFs (not committed to repo)
 *.pdf
+
+# Archived old TS scaffold (legacy, kept locally as reference)
+_scaffold.bak/
+
+# Local secrets — never commit
+.chaucer-cf-token
 
 # OS files
 .DS_Store
